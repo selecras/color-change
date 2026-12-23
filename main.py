@@ -1,5 +1,5 @@
-from pathlib import Path
 import tkinter as tk
+from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import cv2
@@ -18,7 +18,8 @@ def recolor(
         return image.copy()
 
     source = image[y, x, :3].astype(np.float32) / 255
-    source_hue = cv2.cvtColor(source.reshape(1, 1, 3), cv2.COLOR_RGB2HSV)[0, 0, 0]
+    source_hsv = cv2.cvtColor(source.reshape(1, 1, 3), cv2.COLOR_RGB2HSV)
+    source_hue = source_hsv[0, 0, 0]
     source_chroma = source.max() - source.min()
     source_light = (source.max() + source.min()) / 2
     target_rgb = np.array(target, dtype=np.float32) / 255
@@ -33,9 +34,10 @@ def recolor(
 
     step = max(1, 500_000 // image.shape[1])
     for top in range(0, image.shape[0], step):
-        block = image[top:top + step]
+        block = image[top : top + step]
         rgb = block[..., :3].astype(np.float32) / 255
-        hue, saturation, value = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV).transpose(2, 0, 1)
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        hue, saturation, value = hsv.transpose(2, 0, 1)
         chroma = saturation * value
         if source_chroma <= 0.04:
             distance = np.maximum(chroma - source_chroma, 0)
@@ -57,8 +59,9 @@ def recolor(
         highlights = np.maximum(delta, 0) / max(1 - source_light, 1e-6)
         recolored = target_rgb * (1 + shadows) + (1 - target_rgb) * highlights
         blended = pixels + weight[mask, None] * (recolored - pixels)
-        output = result[top:top + step]
-        output[mask, :3] = np.rint(np.clip(blended, 0, 1) * 255).astype(np.uint8)
+        output = result[top : top + step]
+        scaled = np.clip(blended, 0, 1) * 255
+        output[mask, :3] = np.rint(scaled).astype(np.uint8)
     return result
 
 
@@ -70,7 +73,9 @@ def main() -> None:
     selected = target = None
     tolerance = tk.IntVar(value=25)
 
-    ttk.Label(root, text="Оригинал: выберите цвет левой кнопкой мыши").grid(row=2, column=0)
+    ttk.Label(root, text="Оригинал: выберите цвет левой кнопкой мыши").grid(
+        row=2, column=0
+    )
     ttk.Label(root, text="Результат").grid(row=2, column=1)
     before = tk.Label(root, borderwidth=0, highlightthickness=0)
     after = tk.Label(root, borderwidth=0, highlightthickness=0)
@@ -89,9 +94,17 @@ def main() -> None:
             return
         try:
             with Image.open(Path(filename)) as image:
-                original = np.asarray(ImageOps.exif_transpose(image).convert("RGBA"))
-        except (OSError, ValueError, MemoryError, Image.DecompressionBombError) as error:
-            messagebox.showerror("Не удалось открыть изображение", str(error), parent=root)
+                rgba = ImageOps.exif_transpose(image).convert("RGBA")
+                original = np.asarray(rgba)
+        except (
+            OSError,
+            ValueError,
+            MemoryError,
+            Image.DecompressionBombError,
+        ) as error:
+            messagebox.showerror(
+                "Не удалось открыть изображение", str(error), parent=root
+            )
             return
 
         height, width = original.shape[:2]
@@ -103,8 +116,10 @@ def main() -> None:
         preview_width = max(1, round(width * scale))
         preview_height = max(1, round(height * scale))
 
-        columns = (2 * np.arange(preview_width) + 1) * width // (2 * preview_width)
-        rows = (2 * np.arange(preview_height) + 1) * height // (2 * preview_height)
+        preview_columns = np.arange(preview_width)
+        preview_rows = np.arange(preview_height)
+        columns = (2 * preview_columns + 1) * width // (2 * preview_width)
+        rows = (2 * preview_rows + 1) * height // (2 * preview_height)
         result = None
         selected = target = None
         save_button.configure(state="disabled")
@@ -113,13 +128,19 @@ def main() -> None:
 
     def pick_color(event: tk.Event) -> None:
         nonlocal selected, target
-        if original is None or not (0 <= event.x < len(columns) and 0 <= event.y < len(rows)):
+        if original is None or not (
+            0 <= event.x < len(columns) and 0 <= event.y < len(rows)
+        ):
             return
         x, y = columns[event.x], rows[event.y]
         if original[y, x, 3] == 0:
             return
         source = tuple(map(int, original[y, x, :3]))
-        color, _ = colorchooser.askcolor(color=source, title="Новый цвет", parent=root)
+        color, _ = colorchooser.askcolor(
+            color=source,
+            title="Новый цвет",
+            parent=root,
+        )
         if color is None:
             return
         selected = (x, y)
@@ -135,27 +156,44 @@ def main() -> None:
             updated = recolor(original, x, y, target, tolerance.get())
             show(after, updated)
         except (cv2.error, MemoryError) as error:
-            messagebox.showerror("Не удалось заменить тон", str(error), parent=root)
+            messagebox.showerror(
+                "Не удалось заменить тон",
+                str(error),
+                parent=root,
+            )
             return
         result = updated
         save_button.configure(state="normal")
 
     def save_image() -> None:
         filename = filedialog.asksaveasfilename(
-            parent=root, defaultextension=".png", filetypes=[("PNG", "*.png")],
+            parent=root,
+            defaultextension=".png",
+            filetypes=[("PNG", "*.png")],
         )
         if filename:
             try:
                 Image.fromarray(result).save(Path(filename), format="PNG")
             except OSError as error:
-                messagebox.showerror("Не удалось сохранить PNG", str(error), parent=root)
+                messagebox.showerror(
+                    "Не удалось сохранить PNG", str(error), parent=root
+                )
 
-    ttk.Button(root, text="Открыть…", command=open_image).grid(row=0, column=0, pady=6)
-    save_button = ttk.Button(root, text="Сохранить PNG…", command=save_image, state="disabled")
+    open_button = ttk.Button(root, text="Открыть…", command=open_image)
+    open_button.grid(row=0, column=0, pady=6)
+    save_button = ttk.Button(
+        root, text="Сохранить PNG…", command=save_image, state="disabled"
+    )
     save_button.grid(row=0, column=1, pady=6)
     tk.Scale(
-        root, from_=1, to=60, orient="horizontal", length=180,
-        label="Допуск тона", variable=tolerance, command=apply_change,
+        root,
+        from_=1,
+        to=60,
+        orient="horizontal",
+        length=180,
+        label="Допуск тона",
+        variable=tolerance,
+        command=apply_change,
     ).grid(row=1, column=0, columnspan=2, pady=2)
     before.bind("<Button-1>", pick_color)
     root.mainloop()
