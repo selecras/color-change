@@ -1,0 +1,6 @@
+temp/
+.idea/
+__pycache__/
+.ruff_cache/
+.venv/
+.pytest_cache/
